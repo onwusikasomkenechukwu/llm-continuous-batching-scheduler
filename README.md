@@ -150,12 +150,3 @@ rather than monopolising a single tick.
 | `gpu_utilization` | fraction of ticks where `inflight` was non-empty |
 | `per_user_median_ttft_s` | dict mapping each user ID to their median `started_at − submitted_at` |
 
-## Submission Guidelines
-
-### What to Submit
-- `scheduler.py` with your Scheduler class, plus any supporting modules.
-
-### How to Submit
-```bash
-litmus submit
-```
