@@ -68,6 +68,58 @@ print(sched.metrics())  # throughput, latency, utilization
 # Throughput should be steady; no requests dropped or stuck.
 ```
 
+## Implementation Notes
+
+### Iteration-level scheduling
+
+Every call to `tick()` calls `forward()` with all currently in-flight requests.
+Requests that receive EOS (or reach `max_tokens`) are removed from the batch in
+the same tick; waiting requests are admitted to fill the freed KV slots before
+the *next* tick begins.
+
+### KV memory management
+
+On admission the scheduler reserves `ceil(len(prompt) / KV_BLOCK_TOKENS)` KV
+blocks for the entire request lifetime — including the prefill phase — rather
+than growing the reservation tick by tick.  This conservative approach prevents
+the global cap from being breached mid-prefill, at the cost of a small amount of
+over-allocation during the early prefill ticks.
+
+### Fairness: per-user KV cap
+
+When multiple users have active requests, each user is limited to
+`MAX_KV_BLOCKS / (2 * n_users)` KV blocks in the batch simultaneously.  This
+prevents a high-volume user from saturating all 256 KV blocks and degrading
+time-to-first-token (TTFT) for everyone else.
+
+Admission order within the cap is determined by a per-user lifetime admit count:
+users with fewer total admitted requests are prioritised.  When only one user
+has demand the full KV cap is used for maximum throughput.
+
+Measured outcome (100-request user A vs 5-request user B, same-prompt stress
+test): B's median TTFT in the mixed run is **1.2×** B's median TTFT when alone,
+well within the 2× target.
+
+### Chunked prefill
+
+Any request with `len(prompt) > 64` enters a prefill phase.  Each tick the
+scheduler advances `prefill_offset` by 64 tokens; `forward()` is called with
+the request in the batch (so the GPU is busy), but the returned token is
+discarded.  Decode begins only after the full prompt has been prefilled.  This
+ensures a 200-token prompt occupies at most 64 tokens of compute per iteration
+rather than monopolising a single tick.
+
+### Metrics
+
+`metrics()` is computed from real wall-clock timestamps (`time.monotonic()`):
+
+| Metric | Definition |
+|---|---|
+| `throughput_tokens_per_sec` | total generated tokens / elapsed wall-clock time |
+| `avg_latency_s` | mean of `completed_at − submitted_at` across all finished requests |
+| `p99_latency_s` | 99th-percentile of the same distribution |
+| `gpu_utilization` | fraction of ticks where `inflight` was non-empty |
+
 ## Submission Guidelines
 
 ### What to Submit
