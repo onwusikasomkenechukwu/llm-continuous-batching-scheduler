@@ -191,6 +191,51 @@ def test_chunked_prefill_tokens_not_counted_during_prefill():
     assert r.completed_at is not None
 
 
+# ── Multi-user stream integration ────────────────────────────────────────────
+
+def test_multiuser_stream_fair_ttft():
+    """
+    Five users (u1-u5) submit a realistic mixed-prompt stream.
+    All requests must complete and no user's median TTFT should be more
+    than 3x any other user's — verifies fairness holds across the board.
+    """
+    import numpy as np
+    import random
+
+    rng = random.Random(99)
+    s = Scheduler()
+    requests = []
+    for i in range(60):
+        uid = f"u{rng.randint(1, 5)}"
+        plen = rng.randint(5, 200)
+        requests.append(Request(
+            user_id=uid,
+            prompt=list(range(1, plen + 1)),
+            max_tokens=rng.randint(10, 50),
+            request_id=f"r{i}",
+        ))
+    for r in requests:
+        s.submit(r)
+
+    for _ in range(10000):
+        s.tick()
+        if not s.has_active():
+            break
+
+    assert len(s._completed) == 60, "not all requests completed"
+
+    m = s.metrics()
+    ttft_by_user = m["per_user_median_ttft_s"]
+    assert ttft_by_user, "no TTFT data"
+
+    values = list(ttft_by_user.values())
+    ratio = max(values) / max(min(values), 1e-9)
+    assert ratio <= 3.0, (
+        f"TTFT spread across users too large: {ratio:.2f}x — "
+        f"per_user={ttft_by_user}"
+    )
+
+
 # ── EOS handling ─────────────────────────────────────────────────────────────
 
 def test_eos_removes_request_same_tick():

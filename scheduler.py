@@ -66,8 +66,9 @@ class Scheduler:
     # ------------------------------------------------------------------ #
 
     def submit(self, request: Request) -> None:
-        if not request.submitted_at:
-            request.submitted_at = time.monotonic()
+        # Always stamp with real clock so started_at/completed_at (also
+        # time.monotonic()) are on the same scale as submitted_at.
+        request.submitted_at = time.monotonic()
         self._waiting.append(request)
 
     def tick(self) -> list[Request]:
@@ -266,10 +267,13 @@ class Scheduler:
             waiting_count = self._user_admit_count[req.user_id]
 
             # Best eviction candidate: most over-represented user, largest KV.
+            # Restrict to decode-phase only — evicting mid-prefill wastes the
+            # prefill compute already spent on that request.
             candidate = max(
                 (
                     f for f in self._inflight
-                    if self._user_admit_count[f.request.user_id] > waiting_count
+                    if f.prefill_done
+                    and self._user_admit_count[f.request.user_id] > waiting_count
                 ),
                 key=lambda f: (
                     self._user_admit_count[f.request.user_id],
