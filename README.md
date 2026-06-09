@@ -70,6 +70,15 @@ print(sched.metrics())  # throughput, latency, utilization
 
 ## Implementation Notes
 
+### Clock discipline
+
+`submit()` always overwrites `submitted_at` with `time.monotonic()`,
+regardless of any value pre-populated by the caller.  This keeps
+`submitted_at`, `started_at`, and `completed_at` on the same clock,
+preventing TTFT calculations from being corrupted when a driver
+pre-populates `submitted_at` with a simulation timestamp (e.g. values
+like `0.001` from `request_gen`).
+
 ### Iteration-level scheduling
 
 Every call to `tick()` calls `forward()` with all currently in-flight requests.
@@ -111,7 +120,10 @@ full state) moves to `_evicted` and is re-admitted in Phase 1 of the next
 
 Preemption is triggered only on global KV pressure (not per-user cap
 violations), and only when a fairness argument justifies it (waiting user's
-admit count < eviction candidate's admit count).
+admit count < eviction candidate's admit count).  Eviction candidates are
+further restricted to **decode-phase** requests (`prefill_done=True`);
+evicting a request mid-prefill would discard already-spent prefill compute
+for no memory benefit beyond what a decode-phase eviction achieves.
 
 Measured outcome (100-request user A vs 5-request user B):
 B's median TTFT in the mixed run is **1.2×** B's solo baseline, well within
