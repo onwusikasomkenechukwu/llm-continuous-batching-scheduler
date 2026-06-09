@@ -126,11 +126,23 @@ class Scheduler:
         avg_lat = float(np.mean(latencies)) if latencies else 0.0
         p99_lat = float(np.percentile(latencies, 99)) if latencies else 0.0
         gpu_util = self._busy_ticks / self._tick_count if self._tick_count > 0 else 0.0
+
+        # Per-user TTFT: time from submitted_at to started_at (first decode token).
+        user_ttft: dict[str, list[float]] = defaultdict(list)
+        for r in self._completed:
+            if r.started_at is not None and r.submitted_at is not None:
+                user_ttft[r.user_id].append(r.started_at - r.submitted_at)
+        per_user_median_ttft = {
+            uid: float(np.median(vals))
+            for uid, vals in user_ttft.items()
+        }
+
         return {
             "throughput_tokens_per_sec": total_tokens / elapsed if elapsed > 0 else 0.0,
             "avg_latency_s": avg_lat,
             "p99_latency_s": p99_lat,
             "gpu_utilization": gpu_util,
+            "per_user_median_ttft_s": per_user_median_ttft,
         }
 
     # ------------------------------------------------------------------ #
