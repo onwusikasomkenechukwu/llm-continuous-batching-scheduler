@@ -85,20 +85,37 @@ than growing the reservation tick by tick.  This conservative approach prevents
 the global cap from being breached mid-prefill, at the cost of a small amount of
 over-allocation during the early prefill ticks.
 
-### Fairness: per-user KV cap
+### Fairness: per-user KV cap + preemption
 
-When multiple users have active requests, each user is limited to
-`MAX_KV_BLOCKS / (2 * n_users)` KV blocks in the batch simultaneously.  This
-prevents a high-volume user from saturating all 256 KV blocks and degrading
-time-to-first-token (TTFT) for everyone else.
+`_try_admit` runs in three phases every tick:
 
-Admission order within the cap is determined by a per-user lifetime admit count:
-users with fewer total admitted requests are prioritised.  When only one user
-has demand the full KV cap is used for maximum throughput.
+**Phase 1 — Re-admit evicted.**
+Requests that were previously preempted are stored in `_evicted` with all
+state intact (generated tokens, prefill offset).  They get first pick of any
+freed KV and bypass the per-user cap, guaranteeing forward progress.
 
-Measured outcome (100-request user A vs 5-request user B, same-prompt stress
-test): B's median TTFT in the mixed run is **1.2×** B's median TTFT when alone,
-well within the 2× target.
+**Phase 2 — Admit new requests (fair round-robin).**
+When multiple users have demand, each is limited to
+`MAX_KV_BLOCKS / (2 × n_users)` KV blocks simultaneously, preventing a
+high-volume user from saturating all 256 blocks and spiking TTFT for others.
+Admission order is ascending per-user lifetime admit count so under-served
+users always get the next slot.  When only one user has demand the full KV
+cap is used for maximum throughput.
+
+**Phase 3 — Preempt (at most once per call).**
+If a less-served user is still blocked by the *global* KV cap after Phase 2,
+`_try_preempt` evicts the inflight request from the most over-represented
+user with the largest KV footprint.  The evicted `_InFlight` object (with
+full state) moves to `_evicted` and is re-admitted in Phase 1 of the next
+`_try_admit` call.  One eviction per call bounds churn.
+
+Preemption is triggered only on global KV pressure (not per-user cap
+violations), and only when a fairness argument justifies it (waiting user's
+admit count < eviction candidate's admit count).
+
+Measured outcome (100-request user A vs 5-request user B):
+B's median TTFT in the mixed run is **1.2×** B's solo baseline, well within
+the 2× target.
 
 ### Chunked prefill
 
@@ -119,6 +136,7 @@ rather than monopolising a single tick.
 | `avg_latency_s` | mean of `completed_at − submitted_at` across all finished requests |
 | `p99_latency_s` | 99th-percentile of the same distribution |
 | `gpu_utilization` | fraction of ticks where `inflight` was non-empty |
+| `per_user_median_ttft_s` | dict mapping each user ID to their median `started_at − submitted_at` |
 
 ## Submission Guidelines
 
