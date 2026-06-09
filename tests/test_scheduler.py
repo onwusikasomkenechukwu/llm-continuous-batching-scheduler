@@ -114,6 +114,48 @@ def test_kv_pressure_queues_and_readmits():
 
 # ── Chunked prefill ──────────────────────────────────────────────────────────
 
+def test_preemption_unblocks_less_served_user():
+    """
+    Scenario: user A fills all KV blocks. User B then submits a request.
+    Preemption must evict one of A's requests so B can be admitted.
+    After B runs, A's evicted request must also complete — no requests lost.
+    """
+    # 224-token prompts → ceil(224/16)=14 blocks each.
+    # 256//14=18 fit; submit 18 to saturate KV for user A.
+    s = Scheduler()
+    for i in range(18):
+        s.submit(Request(
+            user_id="uA",
+            prompt=list(range(1, 225)),
+            max_tokens=5,
+            request_id=f"a{i}",
+        ))
+    # Run one tick so all 18 A requests are inflight.
+    s.tick()
+    assert len(s._inflight) > 0
+
+    # Now submit B — KV is full, B cannot be admitted without preemption.
+    s.submit(Request(
+        user_id="uB",
+        prompt=[1, 2, 3],
+        max_tokens=5,
+        request_id="b0",
+    ))
+
+    # Run until everything completes.
+    for _ in range(5000):
+        s.tick()
+        if not s.has_active():
+            break
+
+    completed_ids = {r.request_id for r in s._completed}
+    # B must have completed (preemption gave it access).
+    assert "b0" in completed_ids, "B was never admitted despite preemption"
+    # All A requests must also complete (evicted requests resume correctly).
+    for i in range(18):
+        assert f"a{i}" in completed_ids, f"A's request a{i} never completed after eviction"
+
+
 def test_chunked_prefill_short_not_blocked():
     """A short-prompt request must not be blocked by a long-prompt one."""
     s = Scheduler()
