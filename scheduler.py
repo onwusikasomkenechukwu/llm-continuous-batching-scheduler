@@ -192,7 +192,7 @@ class Scheduler:
             | {r.user_id for r in self._waiting}
         )
         per_user_kv_cap = (
-            MAX_KV_BLOCKS // (len(active_users) * 2)
+            max(MAX_KV_BLOCKS // (len(active_users) * 2), MAX_KV_BLOCKS // 4)
             if len(active_users) > 1
             else MAX_KV_BLOCKS
         )
